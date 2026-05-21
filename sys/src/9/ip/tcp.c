@@ -204,6 +204,7 @@ struct Tcpctl
 	uchar	state;			/* Connection state */
 	uchar	flags;			/* State flags */
 	uchar	flgcnt;			/* Number of flags in the send sequence (FIN,SYN) */
+	uchar	bypeerclosed;		/* spliced peer was torn down via tcpsetstate Closed */
 	struct {
 		ulong	una;		/* Unacked data pointer */
 		ulong	nxt;		/* Next sequence expected */
@@ -413,6 +414,18 @@ tcpsetstate(Conv *s, uchar newstate)
 		qclose(s->wq);
 		qclose(s->eq);
 		if(tcb->bypass != nil){
+			Conv *o = tcb->bypass;
+			Tcpctl *otcb = (Tcpctl*)o->ptcl;
+			if(otcb->bypass == s){
+				/*
+				 * Tell the survivor its splice partner is gone.
+				 * Its bypass pointer is left alone: clearing it
+				 * makes the survivor start sending real segments
+				 * to the dead peer's tuple and stalls loopback
+				 * connections (net.TestTCPServer on [::]).
+				 */
+				otcb->bypeerclosed = 1;
+			}
 			tcb->bypass = nil;
 			qsetbypass(s->wq, nil);
 		}
@@ -529,7 +542,9 @@ tcpclose(Conv *c)
 		break;
 	case Established:
 		if(tcb->bypass != nil){
-			qhangup(tcb->bypass->rq, nil);
+			/* the peer may be gone and its Conv recycled */
+			if(((Tcpctl*)tcb->bypass->ptcl)->bypass == c)
+				qhangup(tcb->bypass->rq, nil);
 			localclose(c, nil);
 			break;
 		}
@@ -1599,6 +1614,18 @@ tcpbypass(void *arg, Block *b)
 
 	if(o == nil || ((Tcpctl*)o->ptcl)->bypass != c){
 		freeblist(b);
+		if(tcb->bypeerclosed){
+			/*
+			 * The spliced peer is gone.  As with a real
+			 * connection, where the FIN is only noticed
+			 * once the RST for our first write comes back,
+			 * accept this write and fail the ones after it.
+			 * The bypass must be removed first: qbwrite()
+			 * does not look at Qclosed while one is set.
+			 */
+			qsetbypass(c->wq, nil);
+			qhangup(c->wq, "connection closed");
+		}
 		return;
 	}
 	qbwrite(o->rq, b);
