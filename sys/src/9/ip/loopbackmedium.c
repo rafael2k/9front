@@ -52,7 +52,7 @@ Medium loopbackmedium =
 {
 .hsize=		0,
 .mintu=		0,
-.maxtu=		IP_MAX,
+.maxtu=		IP_MAX-1,
 .maclen=	0,
 .name=		"loopback",
 .bind=		loopbackbind,
